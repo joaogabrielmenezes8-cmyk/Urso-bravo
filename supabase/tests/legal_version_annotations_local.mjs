@@ -10,8 +10,22 @@ try {
  create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('test.uid',true),'')::uuid$$;
  grant usage on schema auth to authenticated;
  insert into auth.users values ('70000000-0000-0000-0000-000000000001'),('70000000-0000-0000-0000-000000000002');
- create table public.student_study_annotations(id integer,body text);
- insert into public.student_study_annotations values(1,'legacy preserved');`);
+ create table public.student_study_annotations(
+ id uuid not null default gen_random_uuid(),
+ user_id uuid not null default auth.uid(),
+ target_type text not null,
+ target_id uuid not null,
+ body text not null default '',
+ selected_text text,
+ highlight_color text,
+ anchor_data jsonb not null default '{}'::jsonb,
+ created_at timestamptz not null default now(),
+ updated_at timestamptz not null default now());
+ insert into public.student_study_annotations values
+ ('80000000-0000-0000-0000-000000000001','70000000-0000-0000-0000-000000000001','legal_provision','20000000-0000-0000-0000-000000000001','legacy preserved','eco','yellow','{"start":6,"end":9,"quote":"eco"}','2026-01-01T12:00:00Z','2026-02-01T12:00:00Z'),
+ ('80000000-0000-0000-0000-000000000002','70000000-0000-0000-0000-000000000002','legal_provision','20000000-0000-0000-0000-000000000001','legacy note',null,null,'{}','2026-01-02T12:00:00Z','2026-02-02T12:00:00Z');`);
+ const legacySnapshot=async()=>JSON.stringify((await db.query('select to_jsonb(a) as record from public.student_study_annotations a order by id')).rows);
+ const legacyBefore=await legacySnapshot();
  await db.exec(read('pending/20261117130000_notice_legal_snapshots.sql'));
  const migration=read('pending/20261122030000_legal_version_annotations.sql');
  await db.exec(migration);await db.exec(migration);
@@ -45,6 +59,6 @@ try {
  await db.query('update public.student_legal_version_annotations set body=$1 where id=$2',['comentário editado',id]);
  await db.query('delete from public.student_legal_version_annotations where id=$1',[id]);
  await db.exec('reset role');
- if((await db.query('select body from public.student_study_annotations')).rows[0].body!=='legacy preserved')throw Error('Legacy annotations changed');
+ if(await legacySnapshot()!==legacyBefore)throw Error('Legacy annotations changed (all ten columns compared)');
  console.log('PASS: historical CRUD, Unicode/repeated anchors, version immutability, owner/premium RLS, legacy preservation, migration replay');
 }catch(e){console.error(e.message,e.code);process.exitCode=1;}finally{await db.close();}
