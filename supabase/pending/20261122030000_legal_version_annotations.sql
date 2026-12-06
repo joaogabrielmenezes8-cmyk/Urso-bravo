@@ -63,12 +63,12 @@ create policy own_version_annotations_read on public.student_legal_version_annot
     (select from public.legal_provision_versions v where v.id=version_id));
 drop policy if exists own_version_annotations_insert on public.student_legal_version_annotations;
 create policy own_version_annotations_insert on public.student_legal_version_annotations
-  for insert to authenticated with check (user_id=(select auth.uid()) and exists
+  for insert to authenticated with check (user_id=(select auth.uid()) and (public.my_premium_access() or (select private.is_admin())) and exists
     (select from public.legal_provision_versions v where v.id=version_id and not v.revoked));
 drop policy if exists own_version_annotations_update on public.student_legal_version_annotations;
 create policy own_version_annotations_update on public.student_legal_version_annotations
-  for update to authenticated using (user_id=(select auth.uid()))
-  with check (user_id=(select auth.uid()) and exists
+  for update to authenticated using (user_id=(select auth.uid()) and (public.my_premium_access() or (select private.is_admin())))
+  with check (user_id=(select auth.uid()) and (public.my_premium_access() or (select private.is_admin())) and exists
     (select from public.legal_provision_versions v where v.id=version_id and not v.revoked));
 drop policy if exists own_version_annotations_delete on public.student_legal_version_annotations;
 create policy own_version_annotations_delete on public.student_legal_version_annotations
