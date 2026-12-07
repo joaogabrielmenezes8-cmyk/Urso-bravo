@@ -53,7 +53,16 @@ try {
  await db.exec("set test.uid='70000000-0000-0000-0000-000000000001';set test.premium='no';");
  if((await db.query('select * from public.student_legal_version_annotations')).rows.length)throw Error('Unreadable version notes leaked');
  await expectError('insert into public.student_legal_version_annotations(user_id,version_id,body) values($1,$2,$3)',[user,version,'free write'],['42501']);
- await db.exec("set test.premium='yes';");
+ const denied=await db.query('update public.student_legal_version_annotations set body=$1 where id=$2 returning id',['free edit',id]);
+ if(denied.rows.length)throw Error('Expired premium update accepted');
+ await db.exec("set test.admin='yes';");
+ const adminNote=await db.query('insert into public.student_legal_version_annotations(user_id,version_id,body) values($1,$2,$3) returning id',[user,version,'admin note']);
+ const adminId=adminNote.rows[0].id;
+ const adminEdit=await db.query('update public.student_legal_version_annotations set body=$1 where id=$2 returning id',['admin edit',adminId]);
+ if(adminEdit.rows.length!==1)throw Error('Admin update denied');
+ await expectError('insert into public.student_legal_version_annotations(user_id,version_id,body) values($1,$2,$3)',['70000000-0000-0000-0000-000000000002',version,'admin intrusion'],['42501']);
+ await db.query('delete from public.student_legal_version_annotations where id=$1',[adminId]);
+ await db.exec("set test.admin='no';set test.premium='yes';");
  const saved=(await db.query('select * from public.student_legal_version_annotations where id=$1',[id])).rows[0];
  if(saved.body!=='comentário antigo'||saved.start_offset!==6)throw Error('Historical anchor changed');
  await db.query('update public.student_legal_version_annotations set body=$1 where id=$2',['comentário editado',id]);
