@@ -43,6 +43,36 @@ try {
  const user='70000000-0000-0000-0000-000000000001', version='40000000-0000-0000-0000-000000000001';
  const r=await db.query('insert into public.student_legal_version_annotations(user_id,version_id,body,selected_text,highlight_color,start_offset,end_offset) values($1,$2,$3,$4,$5,6,9) returning id',[user,version,'comentário antigo','eco','yellow']);
  const id=r.rows[0].id;
+ // Progress regression: same disposable database and synthetic versions.
+ await db.exec('reset role');
+ const legacyProgressBefore=await legacySnapshot();
+ await db.exec(read('pending/20261210064000_legal_version_progress.sql'));
+ if(await legacySnapshot()!==legacyProgressBefore)throw Error('Progress migration changed legacy annotations');
+ await db.exec("set role authenticated;set test.uid='70000000-0000-0000-0000-000000000001';set test.premium='yes';set test.admin='no';");
+ const progress='public.student_legal_version_progress';
+ const other='70000000-0000-0000-0000-000000000002';
+ const newer='40000000-0000-0000-0000-000000000002';
+ const rejectProgress=async(sql,args,code)=>{try{await db.query(sql,args);}catch(e){if(e.code===code)return;throw e;}throw Error('Unsafe progress operation accepted: '+sql);};
+ await db.query('insert into '+progress+'(user_id,version_id,study_status) values($1,$2,$3),($1,$4,$5)',[user,version,'studied',newer,'reading']);
+ await rejectProgress('insert into '+progress+'(user_id,version_id) values($1,$2)',[other,version],'42501');
+ await rejectProgress('update '+progress+' set version_id=$1 where version_id=$2',[newer,version],'42501');
+ await rejectProgress('update '+progress+' set user_id=$1 where version_id=$2',[other,version],'42501');
+ await rejectProgress('update '+progress+' set study_status=$1 where version_id=$2',['invalid',version],'23514');
+ await db.query('update '+progress+' set study_status=$1 where version_id=$2',['review',version]);
+ const rows=(await db.query('select version_id,study_status from '+progress+' order by version_id')).rows;
+ if(rows.length!==2||rows[0].study_status!=='review'||rows[1].study_status!=='reading')throw Error('Version progress not independent');
+ await db.exec("set test.uid='70000000-0000-0000-0000-000000000002';");
+ if((await db.query('select * from '+progress)).rows.length)throw Error('Foreign progress leaked');
+ if((await db.query('update '+progress+' set study_status=$1 returning version_id',['studied'])).rows.length)throw Error('Foreign progress updated');
+ if((await db.query('delete from '+progress+' returning version_id')).rows.length)throw Error('Foreign progress deleted');
+ await db.query('insert into '+progress+'(user_id,version_id) values($1,$2)',[other,version]);
+ await db.exec("set test.uid='70000000-0000-0000-0000-000000000001';set test.premium='no';");
+ if((await db.query('select * from '+progress)).rows.length)throw Error('Unreadable progress leaked');
+ await rejectProgress('insert into '+progress+'(user_id,version_id) values($1,$2)',[user,version],'42501');
+ await db.exec("set test.premium='yes';");
+ if((await db.query('delete from '+progress+' where version_id=$1 returning version_id',[version])).rows.length!==1)throw Error('Owner progress delete failed');
+ console.log('PASS: version progress ownership, version independence, column grants, status constraint, premium visibility');
+
  const expectError=async(sql,args,codes)=>{try{await db.query(sql,args);}catch(e){if(codes.includes(e.code))return;throw e;}throw Error('Unsafe operation accepted: '+sql);};
  await expectError('update public.student_legal_version_annotations set version_id=$1 where id=$2',['40000000-0000-0000-0000-000000000002',id],['55000']);
  await expectError('update public.student_legal_version_annotations set selected_text=$1 where id=$2',['alterado',id],['22023']);
