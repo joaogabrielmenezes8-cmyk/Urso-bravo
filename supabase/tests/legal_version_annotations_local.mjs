@@ -35,7 +35,10 @@ try {
  insert into public.legal_provision_versions(id,provision_id,valid_from,body,source_url,source_sha256,review_evidence) values
  ('40000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','2020-01-01','😀 eco eco','https://example.test/old',repeat('a',64),'synthetic'),
  ('40000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','2026-01-01','eco novo','https://example.test/new',repeat('b',64),'synthetic');
+ insert into public.legal_provision_versions(id,provision_id,valid_from,body,revoked,source_url,source_sha256,review_evidence) values
+ ('40000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000002','2026-01-01',null,true,'https://example.test/revoked',repeat('c',64),'synthetic');
  insert into public.notice_legal_scope values
+ ('30000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000002','A','40000000-0000-0000-0000-000000000003'),
  ('30000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','A','40000000-0000-0000-0000-000000000001'),
  ('30000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','A','40000000-0000-0000-0000-000000000002');
  insert into public.notice_legal_releases(revision_id) values ('30000000-0000-0000-0000-000000000001'),('30000000-0000-0000-0000-000000000002');
@@ -45,6 +48,11 @@ try {
  const id=r.rows[0].id;
  // Progress regression: same disposable database and synthetic versions.
  await db.exec('reset role');
+ // Synthetic legacy progress fixture: no version provenance.
+ await db.exec(`create table public.student_legal_progress(user_id uuid, provision_id uuid, study_status text, primary key(user_id,provision_id));
+ insert into public.student_legal_progress values ('70000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','studied');`);
+ const legacyProgressSnapshot=async()=>JSON.stringify((await db.query('select * from public.student_legal_progress order by user_id,provision_id')).rows);
+ const originalProgress=await legacyProgressSnapshot();
  const legacyProgressBefore=await legacySnapshot();
  await db.exec(read('pending/20261210064000_legal_version_progress.sql'));
  if(await legacySnapshot()!==legacyProgressBefore)throw Error('Progress migration changed legacy annotations');
@@ -53,6 +61,14 @@ try {
  const other='70000000-0000-0000-0000-000000000002';
  const newer='40000000-0000-0000-0000-000000000002';
  const rejectProgress=async(sql,args,code)=>{try{await db.query(sql,args);}catch(e){if(e.code===code)return;throw e;}throw Error('Unsafe progress operation accepted: '+sql);};
+ const revoked='40000000-0000-0000-0000-000000000003';
+ if((await db.query('select id from public.legal_provision_versions where id=$1 and revoked',[revoked])).rows.length!==1)throw Error('Revoked fixture not visible');
+ await rejectProgress('insert into '+progress+'(user_id,version_id) values($1,$2)',[user,revoked],'42501');
+ await db.exec('reset role');
+ await db.query('insert into '+progress+'(user_id,version_id) values($1,$2)',[user,revoked]);
+ await db.exec('set role authenticated');
+ if((await db.query('update '+progress+' set study_status=$1 where version_id=$2 returning version_id',['studied',revoked])).rows.length)throw Error('Revoked progress updated');
+ await db.query('delete from '+progress+' where version_id=$1',[revoked]);
  await db.query('insert into '+progress+'(user_id,version_id,study_status) values($1,$2,$3),($1,$4,$5)',[user,version,'studied',newer,'reading']);
  await rejectProgress('insert into '+progress+'(user_id,version_id) values($1,$2)',[other,version],'42501');
  await rejectProgress('update '+progress+' set version_id=$1 where version_id=$2',[newer,version],'42501');
@@ -98,6 +114,7 @@ try {
  await db.query('update public.student_legal_version_annotations set body=$1 where id=$2',['comentário editado',id]);
  await db.query('delete from public.student_legal_version_annotations where id=$1',[id]);
  await db.exec('reset role');
+ if(await legacyProgressSnapshot()!==originalProgress)throw Error('Synthetic legacy progress changed');
  if(await legacySnapshot()!==legacyBefore)throw Error('Legacy annotations changed (all ten columns compared)');
  console.log('PASS: historical CRUD, Unicode/repeated anchors, version immutability, owner/premium RLS, legacy preservation, migration replay');
 }catch(e){console.error(e.message,e.code);process.exitCode=1;}finally{await db.close();}
