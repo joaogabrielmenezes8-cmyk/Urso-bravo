@@ -20,7 +20,13 @@ try {
  highlight_color text,
  anchor_data jsonb not null default '{}'::jsonb,
  created_at timestamptz not null default now(),
- updated_at timestamptz not null default now());
+ updated_at timestamptz not null default now(),
+ primary key(id),
+ foreign key(user_id) references auth.users(id) on delete cascade,
+ check(length(body)<=10000),
+ check(length(coalesce(selected_text,''))<=1500),
+ check(highlight_color in ('yellow','green','pink','blue')),
+ check(target_type in ('legal_document','legal_provision','question','explanation','legal_precedent')));
  insert into public.student_study_annotations values
  ('80000000-0000-0000-0000-000000000001','70000000-0000-0000-0000-000000000001','legal_provision','20000000-0000-0000-0000-000000000001','legacy preserved','eco','yellow','{"start":6,"end":9,"quote":"eco"}','2026-01-01T12:00:00Z','2026-02-01T12:00:00Z'),
  ('80000000-0000-0000-0000-000000000002','70000000-0000-0000-0000-000000000002','legal_provision','20000000-0000-0000-0000-000000000001','legacy note',null,null,'{}','2026-01-02T12:00:00Z','2026-02-02T12:00:00Z');`);
@@ -48,9 +54,16 @@ try {
  const id=r.rows[0].id;
  // Progress regression: same disposable database and synthetic versions.
  await db.exec('reset role');
- // Synthetic legacy progress fixture: no version provenance.
- await db.exec(`create table public.student_legal_progress(user_id uuid, provision_id uuid, study_status text, primary key(user_id,provision_id));
- insert into public.student_legal_progress values ('70000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','studied');`);
+ // Legacy progress fixture: canonical columns and constraints verified 2026-12-12; synthetic rows, no version provenance.
+ await db.exec(`create table public.student_legal_progress(
+ user_id uuid not null references auth.users(id) on delete cascade,
+ provision_id uuid not null references public.legal_provisions(id) on delete cascade,
+ study_status text not null default 'not_started' check(study_status in ('not_started','reading','studied','review')),
+ last_read_at timestamptz,
+ studied_at timestamptz,
+ updated_at timestamptz not null default now(),
+ primary key(user_id,provision_id));
+ insert into public.student_legal_progress values ('70000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','studied','2026-01-01T12:00:00Z','2026-01-02T12:00:00Z','2026-01-03T12:00:00Z');`);
  const legacyProgressSnapshot=async()=>JSON.stringify((await db.query('select * from public.student_legal_progress order by user_id,provision_id')).rows);
  const originalProgress=await legacyProgressSnapshot();
  const legacyProgressBefore=await legacySnapshot();
