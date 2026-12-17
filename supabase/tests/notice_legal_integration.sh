@@ -21,11 +21,19 @@ $P -c 'create table auth.users (id uuid primary key)' >/dev/null
 for f in pending/20261122030000_legal_version_annotations.sql pending/20261210064000_legal_version_progress.sql; do
   $P -f "$R/$f" >/dev/null
 done
+# Run existing transactional regressions before loading persistent synthetic data.
+# Each suite rolls back its own fixtures; ON_ERROR_STOP makes assertions fatal.
+if [ "${SQL_ONLY:-0}" = 1 ]; then
+  for suite in notice_legal_snapshots question_notice_legal_context; do
+    $P -f "$R/tests/$suite.sql"
+    echo "PASS: $suite"
+  done
+fi
 # Synthetic data: the inserts of the question-context suite, committed this time.
 sed -n '3,/^do \$\$/p' "$R/tests/question_notice_legal_context.sql" | sed '$d' | $P >/dev/null
 $P -f "$R/tests/practice_notice_legal_context_data.sql" >/dev/null
 if [ "${SQL_ONLY:-0}" = 1 ]; then
-  echo "PASS: six migrations and synthetic integration data (SQL smoke only)"
+  echo "PASS: six migrations, snapshot/question regressions and synthetic integration data"
   exit 0
 fi
 cd "$ROOT"
