@@ -4,6 +4,7 @@
 # Never connects to a real project; the AI provider is stubbed in the test.
 set -euo pipefail
 R="$(cd "$(dirname "$0")/.." && pwd)"; ROOT="$(cd "$R/.." && pwd)"
+[ -z "${PG_BIN:-}" ] || export PATH="$PG_BIN:$PATH"
 D=$(mktemp -d); PORT=55442
 if [ "$(id -u)" = 0 ]; then RUN="setpriv --reuid=1000 --regid=1000 --clear-groups --"; chown 1000:1000 "$D"; else RUN=""; fi
 $RUN initdb -D "$D/data" -A trust -U postgres >/dev/null
@@ -23,5 +24,9 @@ done
 # Synthetic data: the inserts of the question-context suite, committed this time.
 sed -n '3,/^do \$\$/p' "$R/tests/question_notice_legal_context.sql" | sed '$d' | $P >/dev/null
 $P -f "$R/tests/practice_notice_legal_context_data.sql" >/dev/null
+if [ "${SQL_ONLY:-0}" = 1 ]; then
+  echo "PASS: six migrations and synthetic integration data (SQL smoke only)"
+  exit 0
+fi
 cd "$ROOT"
 NOTICE_IT_PGHOST="$D" NOTICE_IT_PGPORT="$PORT" bunx vitest run src/test/notice-legal.integration.test.tsx ${IT_ARGS:-}
