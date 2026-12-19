@@ -192,10 +192,9 @@ as $$
          else 'available' end,
     r.id, r.cutoff_on, v.id, v.heading, v.body, v.source_url, v.source_sha256,
     r.source_url,
-    case when r.id is not null and s.provision_id is not null and v.id is not null
-              and exists (select 1 from public.notice_legal_releases l where l.revision_id = r.id)
-              and v.review_evidence is not null and btrim(v.review_evidence) <> ''
-         then 'certified' else 'pending' end
+    -- Publication and free-text evidence do not establish historical certification.
+    -- Fail closed until a separately homologated per-version/per-notice attestation exists.
+    'pending'::text
   from (values (1)) as request(dummy)
   left join lateral (
     select n.* from public.notice_legal_revisions n
