@@ -63,6 +63,13 @@ insert into public.notice_legal_releases(revision_id) values
   ('30000000-0000-0000-0000-000000000001'),
   ('30000000-0000-0000-0000-000000000003');
 
+-- Synthetic attestations only: released text is not automatically certified.
+insert into public.notice_legal_attestations
+  (revision_id, provision_id, version_id, evidence_url, evidence_sha256, review_evidence, reviewed_by)
+values
+  ('30000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','https://example.test/attestation',repeat('d',64),'Synthetic test only','50000000-0000-0000-0000-000000000001'),
+  ('30000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000003','https://example.test/revocation-attestation',repeat('e',64),'Synthetic test only','50000000-0000-0000-0000-000000000001');
+
 insert into public.notice_legal_scope values
   ('30000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','B.1','40000000-0000-0000-0000-000000000001')
 on conflict do nothing;
@@ -154,6 +161,8 @@ insert into public.notice_legal_releases(revision_id)
 values ('30000000-0000-0000-0000-000000000002')
 on conflict do nothing;
 set local role authenticated;
+select pg_temp.assert_equal(certification_status, 'pending')
+from public.resolve_notice_legal_provision('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001');
 select pg_temp.assert_equal(body, 'Alteração')
 from public.resolve_notice_legal_provision('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001');
 select pg_temp.assert_equal(body, 'Anterior')
