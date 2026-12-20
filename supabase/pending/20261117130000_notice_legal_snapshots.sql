@@ -172,6 +172,288 @@ for select to authenticated using (
   and exists (select from public.legal_provisions p where p.id = legal_provision_versions.provision_id)
 );
 
+-- Explicit historical attestations; documentary certification alone is insufficient.
+create unique index if not exists notice_legal_scope_exact_version_idx
+  on public.notice_legal_scope (revision_id, provision_id, version_id);
+
+create table if not exists public.notice_legal_attestations (
+  revision_id uuid not null,
+  provision_id uuid not null,
+  version_id uuid not null,
+  evidence_url text not null check (evidence_url ~ '^https://[^[:space:]]+ An optional explicit revision
+-- pins past attempts. A mismatched revision never resolves against another notice.
+create or replace function public.resolve_notice_legal_provision(
+  p_notice_id uuid, p_provision_id uuid, p_revision_id uuid default null
+)
+returns table (
+  status text, revision_id uuid, cutoff_on date, version_id uuid, heading text,
+  body text, source_url text, source_sha256 text, edition_source_url text,
+  certification_status text
+)
+language sql stable security invoker set search_path = ''
+as $$
+  select
+    case when r.id is null then 'pending_notice'
+         when s.provision_id is null then 'outside_recorded_scope'
+         when v.id is null then 'pending_version'
+         when v.revoked then 'revoked'
+         else 'available' end,
+    r.id, r.cutoff_on, v.id, v.heading, v.body, v.source_url, v.source_sha256,
+    r.source_url,
+    -- Publication and free-text evidence do not establish historical certification.
+    -- Fail closed until a separately homologated per-version/per-notice attestation exists.
+    case when a.version_id is not null then 'certified' else 'pending' end::text
+  from (values (1)) as request(dummy)
+  left join lateral (
+    select n.* from public.notice_legal_revisions n
+    where n.notice_id = p_notice_id and (p_revision_id is null or n.id = p_revision_id)
+      and exists (select from public.notice_legal_releases l where l.revision_id = n.id)
+    order by n.revision desc limit 1
+  ) r on true
+  left join public.notice_legal_scope s
+    on s.revision_id = r.id and s.provision_id = p_provision_id
+  left join public.legal_provision_versions v
+    on v.id = s.version_id and v.provision_id = s.provision_id
+  left join public.notice_legal_attestations a
+    on a.revision_id = r.id and a.provision_id = s.provision_id and a.version_id = v.id;
+$;
+
+revoke all on function public.resolve_notice_legal_provision(uuid, uuid, uuid)
+  from public, anon;
+grant execute on function public.resolve_notice_legal_provision(uuid, uuid, uuid)
+  to authenticated, service_role;
+
+-- Import one complete, explicitly reviewed revision. Replays must match the
+-- persisted payload. IDs are stable across retries.
+create or replace function public.ingest_notice_legal_revision(
+  p_revision jsonb, p_versions jsonb, p_scope jsonb
+)
+returns uuid
+language plpgsql volatile security invoker set search_path = ''
+as $$
+declare
+  incoming_revision public.notice_legal_revisions;
+  version public.legal_provision_versions;
+  scope public.notice_legal_scope;
+begin
+  if jsonb_typeof(p_revision) is distinct from 'object'
+     or jsonb_typeof(p_versions) is distinct from 'array'
+     or jsonb_typeof(p_scope) is distinct from 'array' then
+    raise exception 'Informe uma revisão e listas de redações e escopo'
+      using errcode = '22023';
+  end if;
+
+  incoming_revision := jsonb_populate_record(null::public.notice_legal_revisions, p_revision);
+  insert into public.notice_legal_revisions select (incoming_revision).*
+    on conflict do nothing;
+  if not exists (select from public.notice_legal_revisions r where r is not distinct from incoming_revision) then
+    raise exception 'Revisão divergente da revisão armazenada' using errcode = '23505';
+  end if;
+
+  for version in
+    select * from jsonb_populate_recordset(null::public.legal_provision_versions, p_versions)
+  loop
+    -- jsonb_populate_record does not apply column DEFAULT expressions.
+    -- Normalize the optional boolean before INSERT and replay comparison.
+    version.revoked := coalesce(version.revoked, false);
+    if version.id is null then
+      raise exception 'Informe um ID estável para cada redação'
+        using errcode = '22023';
+    end if;
+    insert into public.legal_provision_versions select (version).*
+      on conflict do nothing;
+    if not exists (select from public.legal_provision_versions v where v is not distinct from version) then
+      raise exception 'Redação divergente da versão armazenada' using errcode = '23505';
+    end if;
+  end loop;
+
+  for scope in
+    select * from jsonb_populate_recordset(null::public.notice_legal_scope, p_scope)
+  loop
+    if scope.revision_id is distinct from incoming_revision.id then
+      raise exception 'Dispositivo associado a outra revisão' using errcode = '23514';
+    end if;
+    insert into public.notice_legal_scope select (scope).*
+      on conflict do nothing;
+    if not exists (select from public.notice_legal_scope s where s is not distinct from scope) then
+      raise exception 'Escopo divergente do escopo armazenado' using errcode = '23505';
+    end if;
+  end loop;
+
+  -- Take the revision lock in the seal trigger before comparing the complete
+  -- stored scope to the supplied scope. Any mismatch rolls back the seal.
+  insert into public.notice_legal_releases (revision_id)
+    values (incoming_revision.id) on conflict do nothing;
+  if exists (
+    select s.* from public.notice_legal_scope s where s.revision_id = incoming_revision.id
+    except
+    select * from jsonb_populate_recordset(null::public.notice_legal_scope, p_scope)
+  ) then
+    raise exception 'O lote deve incluir o escopo completo da revisão'
+      using errcode = '23514';
+  end if;
+  return incoming_revision.id;
+end;
+$$;
+
+revoke all on function public.ingest_notice_legal_revision(jsonb, jsonb, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.ingest_notice_legal_revision(jsonb, jsonb, jsonb)
+  to service_role;
+
+commit;
+),
+  evidence_sha256 text not null check (evidence_sha256 ~ '^[0-9a-f]{64} An optional explicit revision
+-- pins past attempts. A mismatched revision never resolves against another notice.
+create or replace function public.resolve_notice_legal_provision(
+  p_notice_id uuid, p_provision_id uuid, p_revision_id uuid default null
+)
+returns table (
+  status text, revision_id uuid, cutoff_on date, version_id uuid, heading text,
+  body text, source_url text, source_sha256 text, edition_source_url text,
+  certification_status text
+)
+language sql stable security invoker set search_path = ''
+as $$
+  select
+    case when r.id is null then 'pending_notice'
+         when s.provision_id is null then 'outside_recorded_scope'
+         when v.id is null then 'pending_version'
+         when v.revoked then 'revoked'
+         else 'available' end,
+    r.id, r.cutoff_on, v.id, v.heading, v.body, v.source_url, v.source_sha256,
+    r.source_url,
+    -- Publication and free-text evidence do not establish historical certification.
+    -- Fail closed until a separately homologated per-version/per-notice attestation exists.
+    'pending'::text
+  from (values (1)) as request(dummy)
+  left join lateral (
+    select n.* from public.notice_legal_revisions n
+    where n.notice_id = p_notice_id and (p_revision_id is null or n.id = p_revision_id)
+      and exists (select from public.notice_legal_releases l where l.revision_id = n.id)
+    order by n.revision desc limit 1
+  ) r on true
+  left join public.notice_legal_scope s
+    on s.revision_id = r.id and s.provision_id = p_provision_id
+  left join public.legal_provision_versions v
+    on v.id = s.version_id and v.provision_id = s.provision_id;
+$$;
+
+revoke all on function public.resolve_notice_legal_provision(uuid, uuid, uuid)
+  from public, anon;
+grant execute on function public.resolve_notice_legal_provision(uuid, uuid, uuid)
+  to authenticated, service_role;
+
+-- Import one complete, explicitly reviewed revision. Replays must match the
+-- persisted payload. IDs are stable across retries.
+create or replace function public.ingest_notice_legal_revision(
+  p_revision jsonb, p_versions jsonb, p_scope jsonb
+)
+returns uuid
+language plpgsql volatile security invoker set search_path = ''
+as $$
+declare
+  incoming_revision public.notice_legal_revisions;
+  version public.legal_provision_versions;
+  scope public.notice_legal_scope;
+begin
+  if jsonb_typeof(p_revision) is distinct from 'object'
+     or jsonb_typeof(p_versions) is distinct from 'array'
+     or jsonb_typeof(p_scope) is distinct from 'array' then
+    raise exception 'Informe uma revisão e listas de redações e escopo'
+      using errcode = '22023';
+  end if;
+
+  incoming_revision := jsonb_populate_record(null::public.notice_legal_revisions, p_revision);
+  insert into public.notice_legal_revisions select (incoming_revision).*
+    on conflict do nothing;
+  if not exists (select from public.notice_legal_revisions r where r is not distinct from incoming_revision) then
+    raise exception 'Revisão divergente da revisão armazenada' using errcode = '23505';
+  end if;
+
+  for version in
+    select * from jsonb_populate_recordset(null::public.legal_provision_versions, p_versions)
+  loop
+    -- jsonb_populate_record does not apply column DEFAULT expressions.
+    -- Normalize the optional boolean before INSERT and replay comparison.
+    version.revoked := coalesce(version.revoked, false);
+    if version.id is null then
+      raise exception 'Informe um ID estável para cada redação'
+        using errcode = '22023';
+    end if;
+    insert into public.legal_provision_versions select (version).*
+      on conflict do nothing;
+    if not exists (select from public.legal_provision_versions v where v is not distinct from version) then
+      raise exception 'Redação divergente da versão armazenada' using errcode = '23505';
+    end if;
+  end loop;
+
+  for scope in
+    select * from jsonb_populate_recordset(null::public.notice_legal_scope, p_scope)
+  loop
+    if scope.revision_id is distinct from incoming_revision.id then
+      raise exception 'Dispositivo associado a outra revisão' using errcode = '23514';
+    end if;
+    insert into public.notice_legal_scope select (scope).*
+      on conflict do nothing;
+    if not exists (select from public.notice_legal_scope s where s is not distinct from scope) then
+      raise exception 'Escopo divergente do escopo armazenado' using errcode = '23505';
+    end if;
+  end loop;
+
+  -- Take the revision lock in the seal trigger before comparing the complete
+  -- stored scope to the supplied scope. Any mismatch rolls back the seal.
+  insert into public.notice_legal_releases (revision_id)
+    values (incoming_revision.id) on conflict do nothing;
+  if exists (
+    select s.* from public.notice_legal_scope s where s.revision_id = incoming_revision.id
+    except
+    select * from jsonb_populate_recordset(null::public.notice_legal_scope, p_scope)
+  ) then
+    raise exception 'O lote deve incluir o escopo completo da revisão'
+      using errcode = '23514';
+  end if;
+  return incoming_revision.id;
+end;
+$$;
+
+revoke all on function public.ingest_notice_legal_revision(jsonb, jsonb, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.ingest_notice_legal_revision(jsonb, jsonb, jsonb)
+  to service_role;
+
+commit;
+),
+  review_evidence text not null check (btrim(review_evidence) <> ''),
+  reviewed_by uuid not null,
+  reviewed_at timestamptz not null default now(),
+  primary key (revision_id, provision_id, version_id),
+  foreign key (revision_id, provision_id, version_id)
+    references public.notice_legal_scope (revision_id, provision_id, version_id),
+  foreign key (revision_id) references public.notice_legal_releases(revision_id)
+);
+alter table public.notice_legal_attestations enable row level security;
+revoke all on public.notice_legal_attestations from public, anon, authenticated, service_role;
+grant select on public.notice_legal_attestations to authenticated;
+grant select, insert on public.notice_legal_attestations to service_role;
+drop policy if exists see_released_attestations on public.notice_legal_attestations;
+create policy see_released_attestations on public.notice_legal_attestations
+for select to authenticated using (
+  exists (select from public.legal_provision_versions v
+    where v.id = notice_legal_attestations.version_id
+      and v.provision_id = notice_legal_attestations.provision_id)
+  and exists (select from public.notice_legal_scope s
+    where s.revision_id = notice_legal_attestations.revision_id
+      and s.provision_id = notice_legal_attestations.provision_id
+      and s.version_id = notice_legal_attestations.version_id)
+);
+drop trigger if exists immutable_history on public.notice_legal_attestations;
+create trigger immutable_history before update or delete on public.notice_legal_attestations
+for each row execute function private.reject_notice_legal_mutation();
+drop trigger if exists immutable_history_truncate on public.notice_legal_attestations;
+create trigger immutable_history_truncate before truncate on public.notice_legal_attestations
+for each statement execute function private.reject_notice_legal_mutation();
+
 -- Shared API contract for reader, questions and AI. An optional explicit revision
 -- pins past attempts. A mismatched revision never resolves against another notice.
 create or replace function public.resolve_notice_legal_provision(
