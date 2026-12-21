@@ -113,9 +113,52 @@ begin
 end;
 $$;
 
-set local role anon;
-do $$
+-- Attestation permissions and append-only history, using synthetic rows only.
+set local role service_role;
+do $
 begin
+  begin
+    update public.notice_legal_attestations set review_evidence = 'tampered';
+    raise exception 'service role could update attestations';
+  exception when insufficient_privilege or object_not_in_prerequisite_state then null;
+  end;
+  begin
+    delete from public.notice_legal_attestations;
+    raise exception 'service role could delete attestations';
+  exception when insufficient_privilege or object_not_in_prerequisite_state then null;
+  end;
+end;
+$;
+reset role;
+do $
+begin
+  begin
+    update public.notice_legal_attestations set review_evidence = 'tampered';
+    raise exception 'owner could update attestations';
+  exception when object_not_in_prerequisite_state then null;
+  end;
+  begin
+    delete from public.notice_legal_attestations;
+    raise exception 'owner could delete attestations';
+  exception when object_not_in_prerequisite_state then null;
+  end;
+  begin
+    truncate public.notice_legal_attestations;
+    raise exception 'owner could truncate attestations';
+  exception when object_not_in_prerequisite_state then null;
+  end;
+end;
+$;
+select pg_temp.assert_equal((select count(*)::text from public.notice_legal_attestations), '2');
+
+set local role anon;
+do $
+begin
+  begin
+    perform 1 from public.notice_legal_attestations;
+    raise exception 'anon could read attestations';
+  exception when insufficient_privilege then null;
+  end;
   begin
     perform public.resolve_notice_legal_provision(null, null);
     raise exception 'anon could execute historical reader';
@@ -125,11 +168,22 @@ end;
 $$;
 
 set local role authenticated;
+select pg_temp.assert_equal((select count(*)::text from public.notice_legal_attestations), '0');
+do $
+begin
+  begin
+    insert into public.notice_legal_attestations select * from public.notice_legal_attestations;
+    raise exception 'authenticated user could insert attestations';
+  exception when insufficient_privilege then null;
+  end;
+end;
+$;
 select pg_temp.assert_equal((select count(*)::text from public.legal_provision_versions), '0');
 select pg_temp.assert_equal(status, 'pending_notice')
 from public.resolve_notice_legal_provision('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001');
 
 set local test.premium = 'yes';
+select pg_temp.assert_equal((select count(*)::text from public.notice_legal_attestations), '2');
 select pg_temp.assert_equal((select count(*)::text from public.legal_provision_versions), '2');
 select pg_temp.assert_equal(body, 'Anterior')
 from public.resolve_notice_legal_provision('10000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001');
