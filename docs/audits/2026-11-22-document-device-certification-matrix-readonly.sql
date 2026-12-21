@@ -34,3 +34,14 @@ GROUP BY completeness ORDER BY devices DESC;
 SELECT count(*) AS resolver_overloads
 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
 WHERE n.nspname='public' AND p.proname='resolve_notice_legal_provision';
+
+-- Reuse the 30/30 gate without promoting historical certification.
+SELECT g.code, g.certification_status,
+ CASE WHEN c.certified_at IS NULL THEN 'pending_document_certification'
+      WHEN c.certified_fingerprint IS NULL OR g.current_fingerprint IS NULL THEN 'missing_fingerprint'
+      WHEN c.certified_fingerprint IS DISTINCT FROM g.current_fingerprint THEN 'fingerprint_mismatch'
+      ELSE 'document_fingerprint_matches' END AS documentary_crosscheck,
+ 'requires_independent_notice_version_evidence' AS temporal_status
+FROM public.legal_certification_gate g
+LEFT JOIN public.legal_document_certifications c ON c.document_id=g.document_id
+ORDER BY g.code;
