@@ -31,6 +31,7 @@ export function buildManifest(coverage, code, documentaryAssessment=null) {
   documentaryDigest=createHash('sha256').update(JSON.stringify(a)).digest('hex');
  }
  const blockers=[];
+ if(!documentaryDigest) blockers.push('documentary_assessment_missing');
  if(!notice.cutoff_confirmed) blockers.push('official_cutoff_unconfirmed');
  if(!notice.source_chain_complete) blockers.push('official_rectification_chain_incomplete');
  if(devices.some(d=>!d.version_id&&d.outcome!=='veto_no_enacted_text')) blockers.push('unresolved_documentary_evidence');
