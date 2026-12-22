@@ -1,0 +1,26 @@
+name: Temporal annotation regression
+on:
+  push:
+    branches: [p0/vade-mecum-temporal]
+  pull_request:
+    paths:
+      - 'supabase/pending/**'
+      - 'supabase/tests/**'
+      - '.github/workflows/temporal-annotations.yml'
+permissions:
+  contents: read
+jobs:
+  annotations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL engine
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.3.14
+      - name: Run annotation regression
+        run: node supabase/tests/legal_version_annotations_local.mjs

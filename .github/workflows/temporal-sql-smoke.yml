@@ -1,0 +1,23 @@
+name: Temporal SQL smoke
+on:
+  push:
+    branches: [p0/vade-mecum-temporal]
+  pull_request:
+    paths:
+      - 'supabase/pending/**'
+      - 'supabase/tests/**'
+      - '.github/workflows/temporal-sql-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  sql-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL
+        run: sudo apt-get update && sudo apt-get install -y postgresql
+      - name: Apply six migrations and synthetic fixtures locally
+        run: PG_BIN="$(pg_config --bindir)" SQL_ONLY=1 bash supabase/tests/notice_legal_integration.sh
